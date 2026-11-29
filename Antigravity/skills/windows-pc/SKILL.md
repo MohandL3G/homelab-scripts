@@ -68,12 +68,13 @@ EOF
 ### `C:\Data` (User Data & Storage)
 - Contains user folders: `Backups`, `DaVinci`, `EpicGames`, `HyperV`, `WSL2`, `Ventoy.vhdx`, and emulation/game tables (`Bloodborne bbport 1.09 v2.1.CT`).
 
-### Rclone UI & Cloudreve Synchronization
-- **Application**: Rclone UI (`C:\Program Files\Rclone UI\Rclone UI.exe`), background sync client to Cloudreve on CT 100.
+### Cloudreve Storage & Rclone UI
+- **Cloudreve WebDAV Network Shortcut**: Primary access to Cloudreve on CT 100 is mounted directly via Windows Network Shortcut at `C:\Users\MohandL3G\AppData\Roaming\Microsoft\Windows\Network Shortcuts\Cloudreve` (`\\cloudreve.mohandl3g.ly@SSL\DavWWWRoot\dav`). Replaced previous background sync cron jobs for seamless native file explorer browsing and direct saves.
+- **Rclone UI**: `C:\Program Files\Rclone UI\Rclone UI.exe`.
 - **Internal Managed Engine**: Self-contained runtime under `C:\Users\MohandL3G\AppData\Local\com.rclone.ui\rclone-versions\v1.76.0\rclone.exe` (auto-update active).
 - **CLI in PATH**: User PATH contains `C:\Users\MohandL3G\AppData\Local\com.rclone.ui\bin`, exposing the managed `rclone.exe` to PowerShell without needing an external package.
 - **Standalone Policy**: Do not install standalone `Rclone.Rclone` from WinGet/UniGetUI; Rclone UI handles both the GUI daemon and terminal CLI natively.
-- **Scheduled Sync Tasks** (Windows Task Scheduler folder `\RcloneUI\`): Automated hourly syncs for `BloodbornePC`, `Bloodborne`, `LuaTools`, and `SignalBackups` targeting Cloudreve.
+- **Scheduled Sync Tasks History**: Previous hourly scheduled syncs under `\RcloneUI\` in Windows Task Scheduler were purged in favor of the direct WebDAV mount.
 
 ---
 
