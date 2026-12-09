@@ -12,7 +12,7 @@ The workstation is Windows 11 IoT Enterprise (Build 26300.9818 x86_64, `MOHANDL3
 ## 1. Access & Remote Execution Harness
 
 ### SSH Connection
-- Target: `ssh gamingpc` (`MohandL3G@192.168.0.50`, Windows 11 IoT Enterprise, PowerShell 7.7.0).
+- Target: `ssh gamingpc` (`MohandL3G@192.168.0.50`, Windows 11 IoT Enterprise, PowerShell 7.7.1).
 - OpenSSH Server is active and authenticated via public key.
 - **Admin Key Requirement:** Windows OpenSSH redirects admin users (`MohandL3G`) to `C:\ProgramData\ssh\administrators_authorized_keys` with strict ACLs (`icacls.exe "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"`).
 - **Default Shell Gotcha (Store Updates):**
