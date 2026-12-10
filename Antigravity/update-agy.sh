@@ -19,6 +19,8 @@
 #   --verbose, -v      Show detailed logs during checks, scp transfer, and hash verification
 #   --force, -f        Force reinstall even if installed version matches upstream
 #   --file=PATH        Explicit Windows file path on Gaming PC (skips auto-discovery)
+#   --keep-backup      Keep 1 rollback backup (/root/.local/bin/agy.<prev>.bak) after update
+#   --no-backup        Skip creating temporary rollback backup during replacement
 #   --no-cleanup       Do not delete temporary files in /tmp or on Gaming PC
 #   --no-anchor        Skip updating Anchor persistent memory after successful install
 #   --no-restart       Do not restart the remote-control daemon after installation
@@ -32,7 +34,8 @@
 #   - Copies archive over local 1 Gbps LAN via scp (~8 seconds for ~100 MB)
 #   - Verifies SHA-512 integrity against Google's official release manifest
 #   - Tests binary execution in staging before replacement
-#   - Atomically swaps /root/.local/bin/agy preserving a versioned rollback backup
+#   - Atomically swaps /root/.local/bin/agy and deletes the older binary after updating
+#   - Automatically restarts the remote-control daemon via agy remote-control stop && start
 #   - Updates update_status.json for agy CLI status tracking
 #   - Two-way cleanup: purges staging files on CT 103 and removes source archive on Gaming PC
 #   - Appends audit entry to Anchor persistent memory ([Changelog] Homelab Events Archive)
@@ -48,6 +51,7 @@ VERBOSE=false
 FORCE=false
 CLEANUP=true
 BACKUP=true
+KEEP_BACKUP=false
 UPDATE_ANCHOR=true
 AUTO_RESTART=true
 EXPLICIT_RESTART=false
@@ -78,7 +82,8 @@ Options:
   --verbose, -v      Show detailed transfer, verification, and command outputs
   --force, -f        Force reinstall even if current version is already up to date
   --file=PATH        Specify exact file path on Gaming PC (skips Desktop auto-scan)
-  --no-backup        Skip creating rollback backup (default: keeps 1 rollback, prunes older)
+  --keep-backup      Keep 1 rollback backup after updating (default: delete older binary)
+  --no-backup        Skip creating temporary rollback backup during swap
   --no-cleanup       Retain temporary files in /tmp and on Gaming PC
   --no-anchor        Skip logging the update to Anchor persistent memory
   --no-restart       Do not restart the remote-control daemon after installing
@@ -124,8 +129,14 @@ while [ $# -gt 0 ]; do
       EXPLICIT_FILE="${1#*=}"
       shift
       ;;
+    --keep-backup)
+      KEEP_BACKUP=true
+      BACKUP=true
+      shift
+      ;;
     --no-backup)
       BACKUP=false
+      KEEP_BACKUP=false
       shift
       ;;
     --no-cleanup)
@@ -158,6 +169,20 @@ done
 
 START_TIME=$(date +%s)
 NOW_STR=$(date '+%Y-%m-%d %H:%M:%S')
+
+prune_old_backups() {
+  local removed_any=false
+  while IFS= read -r -d '' bak_file; do
+    rm -f "$bak_file"
+    removed_any=true
+    if [ "$VERBOSE" = true ]; then
+      echo "Deleted older binary backup: $bak_file"
+    fi
+  done < <(find "$TARGET_DIR" -maxdepth 1 -type f \( -name "agy.*.bak" -o -name "agy.bak" \) -print0 2>/dev/null)
+  if [ "$removed_any" = true ] && [ "$VERBOSE" = false ]; then
+    echo "Deleted older agy backup binary from $TARGET_DIR."
+  fi
+}
 
 echo "=== Antigravity CLI Update$([ "$DRY_RUN" = true ] && echo " (DRY RUN)") — $NOW_STR ==="
 
@@ -214,6 +239,9 @@ fi
 # Check if update is needed
 if [ "$INSTALLED_VER" = "$TARGET_VER" ] && [ "$FORCE" = false ] && [ "$INSTALLED_VER" != "unknown" ]; then
   echo "Antigravity CLI is already at latest version ($INSTALLED_VER)."
+  if [ "$DRY_RUN" = false ] && [ "$KEEP_BACKUP" = false ] && [ -d "$TARGET_DIR" ]; then
+    prune_old_backups
+  fi
   
   END_TIME=$(date +%s)
   ELAPSED=$((END_TIME - START_TIME))
@@ -352,17 +380,24 @@ if [ "$DRY_RUN" = true ]; then
   echo "  3. Extract 'antigravity' binary into '$STAGING_DIR'"
   echo "  4. Stage and verify version matches '$TARGET_VER'"
   if [ "$BACKUP" = true ]; then
-    echo "  5. Backup '$BINARY_PATH' to '$TARGET_DIR/agy.${INSTALLED_VER}.bak' (pruning older backups)"
+    echo "  5. Temporarily move '$BINARY_PATH' to '$TARGET_DIR/agy.${INSTALLED_VER}.bak' during swap"
   else
-    echo "  5. Replace '$BINARY_PATH' without backup (--no-backup specified)"
+    echo "  5. Replace '$BINARY_PATH' without temporary backup (--no-backup specified)"
   fi
-  echo "  6. Atomically replace '$BINARY_PATH' with new binary"
-  echo "  7. Update '$STATUS_FILE'"
+  echo "  6. Atomically replace '$BINARY_PATH' with new binary and update '$STATUS_FILE'"
   if [ "$CLEANUP" = true ]; then
-    echo "  8. Clean up '$LOCAL_ARCHIVE', '$STAGING_DIR', and delete remote '$REMOTE_FILE_PATH'"
+    echo "  7. Clean up '$LOCAL_ARCHIVE', '$STAGING_DIR', and delete remote '$REMOTE_FILE_PATH'"
+  fi
+  if [ "$NO_RESTART" = false ]; then
+    echo "  8. Restart remote-control daemon via 'agy remote-control stop && agy remote-control start'"
+  fi
+  if [ "$KEEP_BACKUP" = false ]; then
+    echo "  9. Delete older binary backup(s) in '$TARGET_DIR'"
+  else
+    echo "  9. Keep rollback backup '$TARGET_DIR/agy.${INSTALLED_VER}.bak' (--keep-backup specified)"
   fi
   if [ "$UPDATE_ANCHOR" = true ]; then
-    echo "  9. Record update in Anchor persistent memory note '$ANCHOR_NOTE'"
+    echo " 10. Record update in Anchor persistent memory note '$ANCHOR_NOTE'"
   fi
   exit 0
 fi
@@ -448,15 +483,14 @@ mkdir -p "$TARGET_DIR"
 cp -a "$EXTRACTED_BIN" "$TARGET_DIR/agy.new"
 chmod +x "$TARGET_DIR/agy.new"
 
-# Versioned backup (retain only 1 rollback backup; prune older backups to prevent disk bloat)
+# Temporary rollback backup during atomic swap
+BACKUP_PATH=""
 if [ -f "$BINARY_PATH" ]; then
   if [ "$BACKUP" = true ]; then
-    # Prune older agy backup binaries to prevent unbounded disk growth (~260MB each)
-    find "$TARGET_DIR" -maxdepth 1 -type f \( -name "agy.*.bak" -o -name "agy.bak" \) -delete 2>/dev/null || true
-
+    prune_old_backups
     BACKUP_PATH="$TARGET_DIR/agy.${INSTALLED_VER}.bak"
     if [ "$VERBOSE" = true ]; then
-      echo "Creating rollback backup of current binary at $BACKUP_PATH (older backups pruned)"
+      echo "Staging temporary rollback backup at $BACKUP_PATH"
     fi
     mv -f "$BINARY_PATH" "$BACKUP_PATH"
   else
@@ -501,35 +535,7 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# Step 9: Anchor Persistent Memory Update
-# -----------------------------------------------------------------------------
-anchor_status="skipped"
-if [ "$UPDATE_ANCHOR" = true ]; then
-  if [ -x "$ANCHOR_PY" ] || command -v python3 >/dev/null 2>&1; then
-    anchor_entry=$(cat <<EOF
-
-### [$(date -u '+%Y-%m-%d %H:%M:%S UTC')]
-### Antigravity CLI (agy) Updated to v${FINAL_VER}
-- **Update Method:** Automated local LAN transfer from Gaming PC (${REMOTE_HOST}) via \`update-agy.sh\`.
-- **Integrity:** SHA-512 checksum verified against Google auto-updater manifest.
-- **Previous Version:** ${INSTALLED_VER} -> **New Version:** ${FINAL_VER}
-- **Installation Path:** \`/root/.local/bin/agy\` (Rollback backup preserved: \`/root/.local/bin/agy.${INSTALLED_VER}.bak\`; older backups pruned).
-- **Hygiene:** Cleaned temporary extraction staging and purged source archive on Gaming PC Desktop (\`${REMOTE_FILE_PATH}\`).
-EOF
-)
-
-    if python3 "$ANCHOR_PY" memory append "$ANCHOR_NOTE_ID" --content "$anchor_entry" >/dev/null 2>&1; then
-      anchor_status="updated"
-    else
-      anchor_status="append-failed"
-    fi
-  else
-    anchor_status="anchor-cli-not-found"
-  fi
-fi
-
-# -----------------------------------------------------------------------------
-# Step 10: Remote-Control Daemon Restart
+# Step 9: Remote-Control Daemon Restart
 # -----------------------------------------------------------------------------
 daemon_status="running (unchanged)"
 
@@ -546,24 +552,70 @@ elif [ "$IN_AGENT_CGROUP" = true ] && [ "$EXPLICIT_RESTART" = false ]; then
   echo ""
   echo "Notice: Script is running inside the active Antigravity session cgroup."
   echo "Deferred immediate daemon restart to avoid severing the current remote-control turn."
-  echo "To restart the daemon and reload into v$FINAL_VER:"
-  echo "  systemctl --user restart antigravity-cli-daemon.service"
-  echo "  (or: agy remote-control stop && agy remote-control start)"
 elif [ "$AUTO_RESTART" = true ]; then
   echo "Restarting antigravity remote-control daemon..."
-  if systemctl --user is-enabled antigravity-cli-daemon.service >/dev/null 2>&1 || \
-     systemctl --user is-active antigravity-cli-daemon.service >/dev/null 2>&1; then
-    systemctl --user restart antigravity-cli-daemon.service 2>/dev/null || true
-    daemon_status="restarted (systemd)"
+  "$BINARY_PATH" remote-control stop 2>/dev/null || true
+  if "$BINARY_PATH" remote-control start; then
+    daemon_status="restarted (agy remote-control)"
+  elif systemctl --user is-enabled antigravity-cli-daemon.service >/dev/null 2>&1 || \
+       systemctl --user is-active antigravity-cli-daemon.service >/dev/null 2>&1; then
+    if systemctl --user restart antigravity-cli-daemon.service 2>/dev/null; then
+      daemon_status="restarted (systemd fallback)"
+    else
+      daemon_status="restart-failed"
+      echo "Warning: Failed to restart antigravity remote-control daemon." >&2
+    fi
   else
-    "$BINARY_PATH" remote-control stop 2>/dev/null || true
-    "$BINARY_PATH" remote-control start 2>/dev/null || true
-    daemon_status="restarted (cli)"
+    daemon_status="restart-failed"
+    echo "Warning: Failed to restart antigravity remote-control daemon." >&2
   fi
 fi
 
 # -----------------------------------------------------------------------------
-# Step 11: Summary Table
+# Step 10: Remove Older Binary Backup (unless --keep-backup)
+# -----------------------------------------------------------------------------
+backup_note="Older binary deleted after update."
+if [ "$KEEP_BACKUP" = true ]; then
+  if [ -n "$BACKUP_PATH" ] && [ -f "$BACKUP_PATH" ]; then
+    backup_note="Rollback backup preserved: \`$BACKUP_PATH\`."
+  else
+    backup_note="Rollback backup requested (--keep-backup), none created."
+  fi
+else
+  prune_old_backups
+fi
+
+# -----------------------------------------------------------------------------
+# Step 11: Anchor Persistent Memory Update
+# -----------------------------------------------------------------------------
+anchor_status="skipped"
+if [ "$UPDATE_ANCHOR" = true ]; then
+  if [ -x "$ANCHOR_PY" ] || command -v python3 >/dev/null 2>&1; then
+    anchor_entry=$(cat <<EOF
+
+### [$(date -u '+%Y-%m-%d %H:%M:%S UTC')]
+### Antigravity CLI (agy) Updated to v${FINAL_VER}
+- **Update Method:** Automated local LAN transfer from Gaming PC (${REMOTE_HOST}) via \`update-agy.sh\`.
+- **Integrity:** SHA-512 checksum verified against Google auto-updater manifest.
+- **Previous Version:** ${INSTALLED_VER} -> **New Version:** ${FINAL_VER}
+- **Installation Path:** \`/root/.local/bin/agy\` (${backup_note})
+- **Daemon:** ${daemon_status}
+- **Hygiene:** Cleaned temporary extraction staging and purged source archive on Gaming PC Desktop (\`${REMOTE_FILE_PATH}\`).
+EOF
+)
+
+    if python3 "$ANCHOR_PY" memory append "$ANCHOR_NOTE_ID" --content "$anchor_entry" >/dev/null 2>&1; then
+      anchor_status="updated"
+    else
+      anchor_status="append-failed"
+    fi
+  else
+    anchor_status="anchor-cli-not-found"
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# Step 12: Summary Table
 # -----------------------------------------------------------------------------
 END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
@@ -622,9 +674,12 @@ echo "Daemon: $daemon_status"
 if [ "$UPDATE_ANCHOR" = true ]; then
   echo "Anchor: $anchor_status (Note: $ANCHOR_NOTE)"
 fi
-echo ""
-echo "Note: To reload the remote-control daemon into the new version:"
-echo "  systemctl --user restart antigravity-cli-daemon.service"
-echo "  # or: agy remote-control stop && agy remote-control start"
+case "$daemon_status" in
+  deferred*|skipped*|restart-failed*)
+    echo ""
+    echo "Note: To reload the remote-control daemon into the new version:"
+    echo "  agy remote-control stop && agy remote-control start"
+    ;;
+esac
 echo ""
 echo "Elapsed: ${ELAPSED}s"

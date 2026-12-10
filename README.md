@@ -255,7 +255,8 @@ The leading `_` is a throwaway `$0` so options land in `$1` when invoked via `ba
 - `--verbose`, `-v`: Stream scp transfer progress and detailed verification output
 - `--force`, `-f`: Force reinstall even if installed version matches upstream
 - `--file=PATH`: Specify explicit remote path on Gaming PC (skips auto-scan)
-- `--no-backup`: Skip creating rollback backup (by default only the immediate previous backup is kept; older backups are automatically pruned)
+- `--keep-backup`: Keep 1 rollback backup (`/root/.local/bin/agy.<prev>.bak`) after updating (default: delete older binary after update)
+- `--no-backup`: Skip creating temporary rollback backup during swap
 - `--no-cleanup`: Retain temporary extraction staging and remote archive
 - `--no-anchor`: Skip recording the update in Anchor persistent memory
 - `--no-restart`: Skip restarting the remote-control daemon
@@ -272,12 +273,8 @@ Summary
 +=======================+==========+===========+=========+
 
 Result: Antigravity CLI successfully updated to 1.5.10.
-Daemon: deferred (active session)
+Daemon: restarted (agy remote-control)
 Anchor: updated (Note: [Changelog] Homelab Events Archive)
-
-Note: To reload the remote-control daemon into the new version:
-  systemctl --user restart antigravity-cli-daemon.service
-  # or: agy remote-control stop && agy remote-control start
 
 Elapsed: 15s
 ```
