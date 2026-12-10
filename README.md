@@ -11,6 +11,7 @@ One top-level folder per **target system / category** - nothing flat at root:
 | Folder              | Target                     |
 |---------------------|----------------------------|
 | `ProxmoxVE/`        | PVE hosts & LXC containers |
+| `Docker/`           | Docker Compose hosts (e.g. CT 100 `master`) |
 | `Antigravity/`      | Antigravity agent & skills (CT 103) |
 
 Future systems get their own sibling folders (e.g. `Windows/`, `Cloudflare/`,
@@ -304,5 +305,55 @@ python3 Antigravity/skills/gmail/scripts/gmail.py send --to "user@example.com" -
 ```
 
 Credentials are read automatically from `/root/.env` (`GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD`).
+
+### `Docker/update-compose-digests.sh`
+
+Scans Docker Compose stacks under `/root/compose` for `@sha256:`-pinned images, resolves the latest registry manifest/index digest for each pinned tag via `docker buildx imagetools inspect`, updates the compose file in-place, pulls and recreates affected services, verifies container health, automatically rolls back on failure, and prunes replaced old images. Run inside the Docker host (e.g. Master CT 100) as root, straight from the raw GitHub URL:
+
+```bash
+# dry run - compares pinned @sha256 digests against registry without changing anything
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/MohandL3G/homelab-scripts/main/Docker/update-compose-digests.sh)" _ --dry
+
+# real run - updates all outdated @sha256-pinned services across /root/compose
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/MohandL3G/homelab-scripts/main/Docker/update-compose-digests.sh)"
+
+# targeted verbose run on a single stack
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/MohandL3G/homelab-scripts/main/Docker/update-compose-digests.sh)" _ --stack=immich --verbose
+```
+
+The leading `_` is a throwaway `$0` so options land in `$1`.
+
+**Options:**
+- `--dry`, `-n`: Check registry digests and report only; make no changes
+- `--verbose`, `-v`: Stream per-stack inspection, pull, recreate, and healthcheck logs
+- `--force`, `-f`: Re-pull and recreate pinned services even when digest matches registry
+- `--stack=NAME[,NAME...]`: Limit scan to specific stack directory names (repeatable)
+- `--compose-dir=PATH`: Base compose stacks directory (default: `/root/compose`)
+- `--timeout=SECONDS`: Healthcheck wait timeout per stack in seconds (default: `90`)
+- `--no-prune`: Keep replaced old Docker images after successful verification
+- `-h`, `--help`: Show help message
+
+The **summary table** reports every pinned service found:
+
+```text
+Summary (compose dir: /root/compose)
++========+==========+===============================================================+==============+==============+=========+============+
+| Stack  | Service  | Image Tag                                                     | Current      | Latest       | Health  | Status     |
++========+==========+===============================================================+==============+==============+=========+============+
+| immich | redis    | docker.io/valkey/valkey:9                                     | 169567d6288e | 1789cb9924bd | healthy | updated    |
++--------+----------+---------------------------------------------------------------+--------------+--------------+---------+------------+
+| immich | database | ghcr.io/immich-app/postgres:18-vectorchord1.1.1-pgvector0.8.7 | 4925961ecf80 | 4925961ecf80 | healthy | up-to-date |
++========+==========+===============================================================+==============+==============+=========+============+
+
+Updated: 1   Up-to-date: 1   Skipped: 0   Errors: 0   Stacks scanned: 31 (1 pinned)   Elapsed: 0m 18s
+```
+
+**Safety rules baked in:**
+- **Same-tag digest bumps only:** keeps the exact pinned tag (e.g. `:9`, `:18-vectorchord1.1.1-pgvector0.8.7`) and updates only its `@sha256:...` digest—never switches major Postgres or extension tags automatically.
+- Ignores unpinned tags (`:latest`, `:release`), parameterized `${VAR}` refs, and bare `@sha256:` digests without a tag.
+- Preserves YAML formatting, comments, quotes, line endings, and file permissions; pulls and recreates only the updated services.
+- Uses a temporary rollback copy in `/tmp` only during the update and deletes it immediately after verification (leaving zero backup files inside `/root/compose` for Zerobyte backups).
+- Automatically restores the original compose file and recreates previous containers if validation, pull, startup, or healthcheck fails.
+- Removes replaced old image IDs once healthy (unless `--no-prune` or still referenced by another container).
 
 
