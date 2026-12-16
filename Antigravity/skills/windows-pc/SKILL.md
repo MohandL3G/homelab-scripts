@@ -5,7 +5,7 @@ description: Operations, diagnostics, hardware monitoring, crash triage, and per
 
 # Windows PC & Gaming PC Operations (MOHANDL3G-PC)
 
-The workstation is Windows 11 IoT Enterprise (Build 26300.9818 x86_64, `MOHANDL3G-PC` at `192.168.0.50`). Default agent syntax is Linux/bash (the agent runs in LXC CT 103 on PVE) - verify target before choosing syntax.
+The workstation is Windows 11 IoT Enterprise (26H2, Build 26300.10253 x86_64, `MOHANDL3G-PC` at `192.168.0.50`). Default agent syntax is Linux/bash (the agent runs in LXC CT 103 on PVE) - verify target before choosing syntax.
 
 ---
 
@@ -18,6 +18,8 @@ The workstation is Windows 11 IoT Enterprise (Build 26300.9818 x86_64, `MOHANDL3
 - **Default Shell Gotcha (Store Updates):**
   When PowerShell updates via WindowsApps, the physical path changes. If `HKLM:\SOFTWARE\OpenSSH\DefaultShell` points to an old binary, OpenSSH rejects all logins with `User not allowed because shell does not exist`.
   *Fix:* `Set-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name "DefaultShell" -Value (Get-Process -Id $PID).Path -Force; Restart-Service sshd`.
+- **In-Place Repair / Upgrade Recovery:**
+  Running `setup.exe` removes the `OpenSSH.Server` optional capability and may reset `vEthernet (External)` to `Public`. Use `dism.exe /Online /Add-Capability /CapabilityName:OpenSSH.Server~~~~0.0.1.0` (PowerShell 7's `Add-WindowsCapability` / `Get-WindowsPackage` can fail with `Class not registered`), set `sshd` to `Automatic`, and allow port 22 with `-Profile Any`.
 
 ### Mandatory Remote Execution Pattern: Stdin Heredoc
 Passing inline PowerShell strings over SSH often causes remote quote-stripping and premature variable expansion (e.g. bash or remote pwsh expanding `$_` into nothingness or syntax errors).
@@ -41,7 +43,7 @@ EOF
 ## 2. Hardware Profile & Fact Sheet
 
 - **CPU**: 13th Gen Intel Core i5-13400F (10 cores / 16 threads: 6 P-cores + 4 E-cores, up to 4.60 GHz, 20 MB L3 Cache, LGA1700).
-- **GPU**: NVIDIA GeForce RTX 5060 8 GB GDDR6/GDDR7 (3,840 CUDA cores, 145W TDP cap, Driver 621.14).
+- **GPU**: NVIDIA GeForce RTX 5060 8 GB GDDR6/GDDR7 (3,840 CUDA cores, 145W TDP cap, Driver 621.47).
   * **Resizable BAR (ReBAR)**: Must remain **Enabled** (`BAR1 Memory Usage: Total: 8192 MiB`). If disabled, the legacy 256 MiB aperture causes severe DX12/Vulkan stuttering and GPU bus stalls.
   * **TDR Delay**: Configured to `TdrDelay = 8` and `TdrDdiDelay = 8` in `HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` to prevent premature `VIDEO_TDR_FAILURE` (0x116) crashes.
 - **Display**: Gigabyte G27QA 27-inch 2560×1440 (1440p QHD) @ **180 Hz**.
