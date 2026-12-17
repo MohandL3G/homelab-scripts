@@ -25,6 +25,7 @@
 #   --no-anchor        Skip updating Anchor persistent memory after successful install
 #   --no-restart       Do not restart the remote-control daemon after installation
 #   --restart          Force daemon restart even when executed inside an agent session
+#   --name=NAME        Remote-control instance name (default: "Home"; "" to omit)
 #   --help, -h         Show this help message
 #
 # Features:
@@ -35,7 +36,7 @@
 #   - Verifies SHA-512 integrity against Google's official release manifest
 #   - Tests binary execution in staging before replacement
 #   - Atomically swaps /root/.local/bin/agy and deletes the older binary after updating
-#   - Automatically restarts the remote-control daemon via agy remote-control stop && start
+#   - Automatically restarts the remote-control daemon via agy remote-control stop && start --name "Home"
 #   - Updates update_status.json for agy CLI status tracking
 #   - Two-way cleanup: purges staging files on CT 103 and removes source archive on Gaming PC
 #   - Appends audit entry to Anchor persistent memory ([Changelog] Homelab Events Archive)
@@ -57,6 +58,7 @@ AUTO_RESTART=true
 EXPLICIT_RESTART=false
 NO_RESTART=false
 EXPLICIT_FILE=""
+INSTANCE_NAME="Home"
 
 MANIFEST_URL="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
 TARGET_DIR="/root/.local/bin"
@@ -74,6 +76,7 @@ ANCHOR_NOTE="[Changelog] Homelab Events Archive"
 ANCHOR_NOTE_ID="fba357f4-b48f-43a9-87ac-300228e7bcba"
 
 usage() {
+  local exit_code="${1:-0}"
   cat <<'EOF'
 Usage: update-agy.sh [options]
 
@@ -88,6 +91,7 @@ Options:
   --no-anchor        Skip logging the update to Anchor persistent memory
   --no-restart       Do not restart the remote-control daemon after installing
   --restart          Force daemon restart even if run from inside an agent session
+  --name=NAME        Remote-control instance name (default: "Home"; "" to omit)
   --help, -h         Show this help message
 
 Examples:
@@ -100,7 +104,7 @@ Examples:
   # Update using a specific archive file path on Gaming PC
   update-agy.sh --file='C:\Users\MohandL3G\Desktop\agy_cli_linux_x64.tar.gz'
 EOF
-  exit 0
+  exit "$exit_code"
 }
 
 # Handle cases where bash -c is invoked without a throwaway $0 (e.g. bash -c "..." --dry)
@@ -157,12 +161,24 @@ while [ $# -gt 0 ]; do
       AUTO_RESTART=true
       shift
       ;;
+    --name=*)
+      INSTANCE_NAME="${1#*=}"
+      shift
+      ;;
+    --name)
+      if [ $# -lt 2 ]; then
+        echo "Option --name requires an argument." >&2
+        usage 2
+      fi
+      INSTANCE_NAME="$2"
+      shift 2
+      ;;
     --help|-h)
-      usage
+      usage 0
       ;;
     *)
       echo "Unknown option: $1" >&2
-      usage
+      usage 2
       ;;
   esac
 done
@@ -181,6 +197,14 @@ prune_old_backups() {
   done < <(find "$TARGET_DIR" -maxdepth 1 -type f \( -name "agy.*.bak" -o -name "agy.bak" \) -print0 2>/dev/null)
   if [ "$removed_any" = true ] && [ "$VERBOSE" = false ]; then
     echo "Deleted older agy backup binary from $TARGET_DIR."
+  fi
+}
+
+format_start_cmd() {
+  if [ -n "$INSTANCE_NAME" ]; then
+    printf 'agy remote-control start --name "%s"' "${INSTANCE_NAME//\"/\\\"}"
+  else
+    printf 'agy remote-control start'
   fi
 }
 
@@ -389,7 +413,7 @@ if [ "$DRY_RUN" = true ]; then
     echo "  7. Clean up '$LOCAL_ARCHIVE', '$STAGING_DIR', and delete remote '$REMOTE_FILE_PATH'"
   fi
   if [ "$NO_RESTART" = false ]; then
-    echo "  8. Restart remote-control daemon via 'agy remote-control stop && agy remote-control start'"
+    echo "  8. Restart remote-control daemon via 'agy remote-control stop && $(format_start_cmd)'"
   fi
   if [ "$KEEP_BACKUP" = false ]; then
     echo "  9. Delete older binary backup(s) in '$TARGET_DIR'"
@@ -553,9 +577,15 @@ elif [ "$IN_AGENT_CGROUP" = true ] && [ "$EXPLICIT_RESTART" = false ]; then
   echo "Notice: Script is running inside the active Antigravity session cgroup."
   echo "Deferred immediate daemon restart to avoid severing the current remote-control turn."
 elif [ "$AUTO_RESTART" = true ]; then
-  echo "Restarting antigravity remote-control daemon..."
+  start_cmd_args=(remote-control start)
+  if [ -n "$INSTANCE_NAME" ]; then
+    start_cmd_args+=(--name "$INSTANCE_NAME")
+    echo "Restarting antigravity remote-control daemon (name: $INSTANCE_NAME)..."
+  else
+    echo "Restarting antigravity remote-control daemon..."
+  fi
   "$BINARY_PATH" remote-control stop 2>/dev/null || true
-  if "$BINARY_PATH" remote-control start; then
+  if "$BINARY_PATH" "${start_cmd_args[@]}"; then
     daemon_status="restarted (agy remote-control)"
   elif systemctl --user is-enabled antigravity-cli-daemon.service >/dev/null 2>&1 || \
        systemctl --user is-active antigravity-cli-daemon.service >/dev/null 2>&1; then
@@ -678,7 +708,7 @@ case "$daemon_status" in
   deferred*|skipped*|restart-failed*)
     echo ""
     echo "Note: To reload the remote-control daemon into the new version:"
-    echo "  agy remote-control stop && agy remote-control start"
+    echo "  agy remote-control stop && $(format_start_cmd)"
     ;;
 esac
 echo ""

@@ -262,6 +262,7 @@ The leading `_` is a throwaway `$0` so options land in `$1` when invoked via `ba
 - `--no-anchor`: Skip recording the update in Anchor persistent memory
 - `--no-restart`: Skip restarting the remote-control daemon
 - `--restart`: Force daemon restart even if executed inside an active agent session
+- `--name=NAME`: Remote-control instance name passed to `agy remote-control start` (default: `"Home"`; pass `--name=""` to omit)
 
 The **summary table** reports the update result:
 

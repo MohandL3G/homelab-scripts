@@ -40,7 +40,7 @@ If anything looks mismatched or odd versus expected state:
 - The CLI remote-control daemon is managed under systemd user manager as `antigravity-cli-daemon.service`.
 - `agy remote-control` subcommands are strictly `start`, `stop`, and `status`. **There is no `restart` subcommand**.
 - **To restart from inside CT 103:**
-  - `agy remote-control stop && agy remote-control start`
+  - `agy remote-control stop && agy remote-control start --name "Home"`
   - Or: `systemctl --user restart antigravity-cli-daemon`
 - **To check status from inside CT 103:**
   - `agy remote-control status`
