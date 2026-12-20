@@ -147,7 +147,7 @@ while [ $# -gt 0 ]; do
       CLEANUP=false
       shift
       ;;
-    --no-anchor|--no-memory|--no-supermemory)
+    --no-anchor|--no-memory)
       UPDATE_ANCHOR=false
       shift
       ;;

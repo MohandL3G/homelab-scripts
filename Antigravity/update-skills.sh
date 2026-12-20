@@ -15,7 +15,6 @@
 #   --force, -f        Force reinstall/resync all skills even if git is up to date
 #   --no-anchor        Skip updating Anchor persistent memory after successful sync
 #   --no-memory        Alias for --no-anchor
-#   --no-supermemory   (Deprecated) Alias for --no-anchor
 #   --repos-dir=DIR    Override directory containing cloned repos (default: /root/antigravity)
 #   --dest-dir=DIR     Override destination skills directory (default: ~/.gemini/config/skills)
 #   --help, -h         Show this help message
@@ -55,7 +54,6 @@ Options:
   --force, -f         Force resync skills into destination even if up to date
   --no-anchor         Skip updating Anchor memory even if skills are updated
   --no-memory         Alias for --no-anchor
-  --no-supermemory    (Deprecated) Same as --no-anchor
   --repos-dir=PATH    Directory containing skill repos (default: /root/antigravity)
   --dest-dir=PATH     Target skills directory (default: ~/.gemini/config/skills)
   -h, --help          Show this help message
@@ -82,7 +80,7 @@ while [ $# -gt 0 ]; do
       FORCE=true
       shift
       ;;
-    --no-anchor|--no-memory|--no-supermemory)
+    --no-anchor|--no-memory)
       UPDATE_ANCHOR=false
       shift
       ;;

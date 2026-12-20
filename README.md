@@ -169,7 +169,7 @@ Updated: 2   Up-to-date: 0   Skipped: 2   Errors: 0   Elapsed: 0m 28s
 
 Checks for updates across git-cloned agent skill repositories on CT 103, fast-forwards
 to latest releases, syncs all skills into Antigravity (`~/.gemini/config/skills`), and
-updates homelab knowledge in Supermemory. Run inside CT 103 as root.
+updates homelab knowledge in Anchor. Run inside CT 103 as root.
 
 ```bash
 # dry run - checks upstream and reports status, changes nothing
@@ -197,7 +197,7 @@ The leading `_` is a throwaway `$0` so options land in `$1` when invoked via `ba
 - `--dry`, `-n`: Check and report updates only; make no changes
 - `--verbose`, `-v`: Stream git fetch/pull commands and detailed output
 - `--force`, `-f`: Force reinstall/resync all skills even if git is up to date
-- `--no-anchor`, `--no-memory`: Skip updating Anchor memory after sync (`--no-supermemory` supported as legacy alias)
+- `--no-anchor`, `--no-memory`: Skip updating Anchor memory after sync
 - `--repos-dir=PATH`: Directory containing skill repos (default: `/root/antigravity`)
 - `--dest-dir=PATH`: Target skills directory (default: `~/.gemini/config/skills`)
 
@@ -223,7 +223,7 @@ Elapsed: 30s
 - Pulls only via `git pull --ff-only` to ensure clean upstream fast-forwards.
 - Re-scans skill directories after pull so brand-new skills added in an upstream release (e.g. `materialcraft`, `texturecraft`, `solidcraft`) are automatically detected and synced.
 - Syncs to both Antigravity's active skills directory (`~/.gemini/config/skills`) and `~/.agents/skills` when present.
-- Updates Supermemory's homelab namespace (`repo_root__de0b3628254df1e4`) automatically by forgetting previous skill-version memories and indexing the updated state.
+- Updates Anchor persistent memory (`[Memory] Installed Agent Skills & External Repositories`) automatically with the updated skill versions and active skill list.
 
 ### `Antigravity/update-agy.sh`
 

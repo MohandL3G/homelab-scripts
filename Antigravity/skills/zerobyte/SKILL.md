@@ -97,7 +97,7 @@ $ZB api GET /api/v1/repositories/KWcRXBV8/snapshots/43bf54a9.../files?limit=50
 | **`Citadel`** | CT 100 | Local directory (`/mnt/citadel`) | `/appdata`, `/appdata2`, `/compose` (excludes media/caches/`vault`) | `00 04 * * *` → `Vault` (`KWcRXBV8`) |
 | **`Adguard`** | CT 101 | WebDAV (`192.168.0.101:8083/dav/folder`) | `/adguardhome`, `/filebrowserquantum` | `00 04 * * *` → `Vault` |
 | **`NPM`** | CT 102 | WebDAV (`192.168.0.102:8083/dav/folder`) | `/filebrowserquantum`, `/npm` | `00 04 * * *` → `Vault` |
-| **`Antigravity`** | CT 103 | WebDAV (`192.168.0.103:8083/dav/folder`) | `/.env`, `/.ssh`, `/.gitconfig`, `/.config`, `/.supermemory`, `/.gemini`, `/home/AGENTS.md`, `/home/.agents/skills` (excludes `brain/`, `conversations/`, caches, `node_modules`) | `00 04 * * *` → `Vault` |
+| **`Antigravity`** | CT 103 | WebDAV (`192.168.0.103:8083/dav/folder`) | `/.env`, `/.ssh`, `/.gitconfig`, `/.config`, `/.gemini`, `/home/AGENTS.md`, `/home/.agents/skills` (excludes `brain/`, `conversations/`, caches, `node_modules`) | `00 04 * * *` → `Vault` |
 
 Standard retention policy across schedules: `keepLast: 1`, `keepDaily: 7`, `keepWeekly: 4`, `keepMonthly: 6`, `keepYearly: 1`.
 

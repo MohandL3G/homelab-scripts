@@ -15,7 +15,6 @@
 #   --force, -f        Force download and reinstall even if versions match
 #   --no-anchor        Skip updating Anchor persistent memory after successful install
 #   --no-memory        Alias for --no-anchor
-#   --no-supermemory   (Deprecated) Alias for --no-anchor
 #   --temp-dir=DIR     Override temporary download directory (default: /tmp/craft-update)
 #   --help, -h         Show this help message
 #
@@ -56,7 +55,6 @@ Options:
   --force, -f         Force download and reinstall even if up to date
   --no-anchor         Skip updating Anchor memory even if applications are updated
   --no-memory         Alias for --no-anchor
-  --no-supermemory    (Deprecated) Alias for --no-anchor
   --temp-dir=DIR      Temporary download directory (default: /tmp/craft-update)
   -h, --help          Show this help message
 EOF
@@ -82,7 +80,7 @@ while [ $# -gt 0 ]; do
       FORCE=true
       shift
       ;;
-    --no-anchor|--no-memory|--no-supermemory)
+    --no-anchor|--no-memory)
       UPDATE_ANCHOR=false
       shift
       ;;
