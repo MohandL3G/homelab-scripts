@@ -43,7 +43,7 @@ EOF
 ## 2. Hardware Profile & Fact Sheet
 
 - **CPU**: 13th Gen Intel Core i5-13400F (10 cores / 16 threads: 6 P-cores + 4 E-cores, up to 4.60 GHz, 20 MB L3 Cache, LGA1700).
-- **GPU**: NVIDIA GeForce RTX 5060 8 GB GDDR6/GDDR7 (3,840 CUDA cores, 145W TDP cap, Driver 621.47).
+- **GPU**: NVIDIA GeForce RTX 5060 8 GB GDDR6/GDDR7 (MSI `DEV_2D05&SUBSYS_53711462`, 3,840 CUDA cores, 145W TDP cap, Driver 621.47, VBIOS `98.06.21.40.5f`).
   * **Resizable BAR (ReBAR)**: Must remain **Enabled** (`BAR1 Memory Usage: Total: 8192 MiB`). If disabled, the legacy 256 MiB aperture causes severe DX12/Vulkan stuttering and GPU bus stalls.
   * **TDR Delay**: Configured to `TdrDelay = 8` and `TdrDdiDelay = 8` in `HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` to prevent premature `VIDEO_TDR_FAILURE` (0x116) crashes.
 - **Display**: Gigabyte G27QA 27-inch 2560×1440 (1440p QHD) @ **180 Hz**.
@@ -71,7 +71,7 @@ EOF
 - Contains user folders: `Backups`, `DaVinci`, `EpicGames`, `HyperV`, `WSL2`, `Ventoy.vhdx`, and emulation/game tables (`Bloodborne bbport 1.09 v2.1.CT`).
 
 ### Cloudreve Storage & Rclone UI
-- **Cloudreve WebDAV Network Shortcut**: Primary access to Cloudreve on CT 100 is mounted directly via Windows Network Shortcut at `C:\Users\MohandL3G\AppData\Roaming\Microsoft\Windows\Network Shortcuts\Cloudreve` (`\\cloudreve.mohandl3g.ly@SSL\DavWWWRoot\dav`). Replaced previous background sync cron jobs for seamless native file explorer browsing and direct saves.
+- **Cloudreve WebDAV Network Shortcut**: Previously accessed via Windows Network Shortcut at `C:\Users\MohandL3G\AppData\Roaming\Microsoft\Windows\Network Shortcuts\Cloudreve` (`\\cloudreve.mohandl3g.ly@SSL\DavWWWRoot\dav`). *(Note: `%AppData%\Microsoft\Windows\Network Shortcuts` was cleared during the 2026-12-16 in-place repair and left empty per user; never pin sleeping/offline LAN PCs there, as unreachable SMB shortcuts deadlock Explorer's `CChangeNotify` thread.)*
 - **Rclone UI**: `C:\Program Files\Rclone UI\Rclone UI.exe`.
 - **Internal Managed Engine**: Self-contained runtime under `C:\Users\MohandL3G\AppData\Local\com.rclone.ui\rclone-versions\v1.76.0\rclone.exe` (auto-update active).
 - **CLI in PATH**: User PATH contains `C:\Users\MohandL3G\AppData\Local\com.rclone.ui\bin`, exposing the managed `rclone.exe` to PowerShell without needing an external package.
@@ -107,13 +107,15 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Window
     Select-Object TimeCreated, Message | Format-List
 EOF
 ```
-- **Black Screen / LiveKernelDump `0x1A8` & `0x141` Triage**:
+- **Black Screen / LiveKernelDump `0x1A8`, `0x141` & BugCheck `0x116` Triage**:
   * **`0x1A8` (`VIDEO_DXGKRNL_BLACK_SCREEN_LIVEDUMP`, P1=`0xA`)**: Occurs when Windows detects a connected physical display but graphics mode-set fails or the GPU enters `NV_ERR_GPU_IS_LOST`. DWM crashes with `0xc00001ad`.
+  * **`0x116` (`VIDEO_TDR_FAILURE`, `0xffffffffc000009a STATUS_INSUFFICIENT_RESOURCES`) & `0x141` (`VIDEO_ENGINE_TIMEOUT_DETECTED`)**: Recurring pattern observed across `621.14 / 621.24 / 621.40 / 621.47` alongside `WHEA-Logger` Event `17` corrected PCIe AER errors on `PCI\VEN_8086&DEV_460D` (`Bus 0:1:0` / `PEG10` Root Port feeding the RTX 5060). Also check `C:\Windows\LiveKernelReports\WATCHDOG-*.dmp` (root folder, not only `WATCHDOG\`), as full live dumps can exceed 10 GB.
+  * **USB Storage Stalls (`StoreJet` `Disk 1`)**: Check `disk` Event `153` (I/O retries) and `UASPStor` Event `129` (`Reset to device`) when diagnosing game stalls alongside `0x116` crashes.
   * **Remediation**:
     1. Issue `Restart-Computer -Force` over SSH to power-cycle the PCIe bus and cold-boot GPU firmware.
     2. Disable PCIe Link State Power Management (ASPM):
        `powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 0; powercfg /setactive SCHEME_CURRENT`
-    3. If recurring on high refresh rates (1440p @ 180Hz), fallback monitor refresh rate to 165Hz/144Hz or set PCIe generation in UEFI BIOS to Gen 3 to eliminate bus jitter.
+    3. If recurring on high refresh rates (1440p @ 180Hz), fallback monitor refresh rate to 165Hz/144Hz, lock the PCIe x16 slot to **Gen 3** in UEFI BIOS, and reseat the GPU/power cable. Also consider rolling back via DDU outside the `621.xx` driver branch.
 
 ### Network Adapter & Link Speed Check
 The physical network adapter is a Realtek PCIe GbE Family Controller:
@@ -142,83 +144,63 @@ Get-Service *Gigabyte*, *EasyTune*, *XTU* -ErrorAction SilentlyContinue
 Get-ScheduledTask *GraphicsCardEngine* -ErrorAction SilentlyContinue
 EOF
 ```
-*Rule*: Gigabyte software (`EasyTune`, `@BIOS`, `GigabyteUpdateService`, `AppCenter`) and Intel XTU are removed. If `GigabyteUpdateService` ever reappears, disable "Gigabyte Utilities Downloader Configuration" in the UEFI BIOS settings.
+*Rule*: Gigabyte software (`EasyTune`, `@BIOS`, `GigabyteUpdateService`, `AppCenter`) and Intel XTU are removed. After repairs or reboots, Gigabyte's UEFI WPBT can re-inject `GigabyteUpdateService.exe` (stop + set `StartType = Disabled`, and disable "Gigabyte Utilities Downloader Configuration" in UEFI BIOS), and Windows repairs may re-add `OneDriveSetup` (`/thfirstsetup`) under `HKCU`, `HKU\S-1-5-19`, and `HKU\S-1-5-20` `...\Run`.
+*`C:\Windows.old` Cleanup*: Use Disk Cleanup's `Previous Installations` handler (`StateFlags0099 = 2` on `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\Previous Installations`, then `cleanmgr.exe /d C: /sagerun:99`), NOT `Remove-Item`, because `C:\Windows.old` contains NTFS hardlinks to live system/user files.
+
+### Steam Client / CEF Slowness (Orphaned Mod Proxy Hooks)
+If Steam takes minutes to launch or hangs 10–30s loading Store/Library pages, check `C:\Program Files (x86)\Steam\logs\cef_log.txt` for missing plugin/extension warnings and search `C:\Program Files (x86)\Steam\bin\cef\` for leftover third-party proxy DLLs (e.g. **Millennium** `cef.win64\VERSION.dll` / `cef.win7x64\version.dll` — compare against `C:\WINDOWS\SYSTEM32\VERSION.dll` in `steamwebhelper` loaded modules). Remove orphaned hooks and purge `%LOCALAPPDATA%\Steam\htmlcache` with Steam closed.
 
 ### Explorer & Desktop Auto-Refresh Failure (F5 Glitch Triage)
-- **Symptom:** Files created or deleted in Explorer or Desktop do not update automatically; deleted files linger as "ghost" icons giving "Item Not Found" errors on second deletion; manual F5 or folder refresh is required.
-- **Root Cause:**
-  1. **`BagMRU` & `Bags` Registry Saturation (Primary Engine Lock):** Windows hardcodes a default limit of 5,000 folder view entries in `BagMRU`. When `BagMRU` exceeds 5,000 items (e.g. 5,119 MRU and 16,140 Bags), Explorer's view engine exhausts its allocation table and refuses to commit new view updates or refresh dynamically.
-  2. **`sihost.exe` (Shell Infrastructure Host) Broker Hang:** `sihost.exe` hosts the background Shell notification broker. Merely restarting `explorer.exe` re-attaches to the same stalled `sihost.exe` broker; `sihost.exe` must be cycled alongside `explorer.exe`.
-  3. **Dead Network Mountpoints (`MountPoints2`):** Offline or defunct network/SMB/RaiDrive shares in `HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2` cause background thread pool worker stalls on 21-second TCP timeouts.
-  4. **Net Crawling Active:** When `NoNetCrawling` is disabled (default `0`), Explorer aggressively polls all cached network destinations.
-  5. **Unified Process Contention:** `SeparateProcess = 0` forces Desktop and folder windows into a single process, serializing shell change notifications (`SHChangeNotify`) behind stalled network queries.
-  6. **Active Desktop Policy Suppression (`NoActiveDesktopChanges`):** If `HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoActiveDesktopChanges` is set to `1` (often injected by aggressive debloat/privacy scripts), Windows explicitly restricts dynamic changes to the desktop shell.
-  7. **Windows 11 Navigation Pane View Listener Detachment:** In Windows 11 23H2/24H2, leaving `NavPaneExpandToCurrentFolder` unset causes Explorer's view notification sink to disconnect from directory updates. Setting `NavPaneExpandToCurrentFolder = 1` forces active synchronization between the folder view and shell broker.
-  8. **Orphaned JumpList Locks & Stale Icon Cache:** Stale `~RF*.TMP` lock files in `CustomDestinations` and bloated multi-megabyte `iconcache*.db` databases.
+- **Symptom:** Files created or deleted in Explorer or Desktop do not update automatically; deleted files linger as "ghost" icons giving "Item Not Found" errors on second deletion; manual F5 is required even after restarting `explorer.exe`.
+- **Verified Primary Root Cause (2026-11-26/27 via `Windows.Storage.pdb`):**
+  1. **Unreachable SMB Network Location Shortcut Deadlocks `CChangeNotify`:** The single-threaded central shell notification pump (`windows.storage.dll!CChangeNotify::s_ThreadProc`) blocks indefinitely inside `CheckForSpecialFolder` when probing an offline/sleeping UNC shortcut in `%AppData%\Microsoft\Windows\Network Shortcuts` (e.g. `LinWord (desktop-j3e3993)\target.lnk` -> `\\desktop-j3e3993\LinWord`). Because `CChangeNotify` is single-threaded, restarting `explorer.exe` immediately re-freezes all `SHChangeNotify` delivery system-wide.
+  2. **`SeparateProcess = 1` Causes Zombie `/factory` Hosts:** On Windows 11 24H2/26H2 (WinUI 3 tabbed Explorer), **keep `SeparateProcess = 0`**. Setting it to `1` spawns isolated `explorer.exe /factory,{ceff45ee...}` processes that survive Task Manager restarts, leak handles/SMB leases, and desync shell notifications.
+  3. **Secondary Factors:** Orphaned `Desktop\NameSpace` entries (e.g. uninstalled cloud clients), dead `MountPoints2` SMB shares, saturated `BagMRU`/`Bags` (>5,000 entries), `NoActiveDesktopChanges = 1`, `DontRefresh` != `0`, stalled `sihost.exe`, and stale jump-list (`f01b4d95cf55d32a.automaticDestinations-ms`) / icon cache databases.
+- **Session 0 Gotcha (SSH):** `ssh gamingpc` runs in Session 0. `FindWindow("Progman")` returns `0` there, and you must **never** call `Start-Process explorer.exe` directly from SSH (rely on `AutoRestartShell` or launch via an `Interactive` scheduled task using `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`).
 - **Permanent Remediation Recipe:**
 ```powershell
-# 1. Stop Explorer and Shell Infrastructure Host
+# 1. Inspect Network Shortcuts for offline/hanging SMB targets & move/remove stale ones
+Get-ChildItem "$env:APPDATA\Microsoft\Windows\Network Shortcuts" -Force -ErrorAction SilentlyContinue
+
+# 2. Stop all Explorer instances (including any /factory zombies) and Shell Infrastructure Host
 Stop-Process -Name explorer, sihost -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
-# 2. Disable Net Crawling, Isolate Process, and Fix Policy Flags
+# 3. Keep unified Explorer process (SeparateProcess = 0), disable net crawling, fix policy flags
 Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "NoNetCrawling" -Value 1 -Type DWord -Force
-Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "SeparateProcess" -Value 1 -Type DWord -Force
+Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "SeparateProcess" -Value 0 -Type DWord -Force
 Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "NavPaneExpandToCurrentFolder" -Value 1 -Type DWord -Force
 
-# Clear restrictive policy if present
 if (Test-Path "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer") {
     Set-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoActiveDesktopChanges" -Value 0 -Type DWord -Force
 }
 
-# Force Background Refresh flags
-$bgRefresh = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Background\Refresh"
-if (-not (Test-Path $bgRefresh)) { New-Item -Path $bgRefresh -Force | Out-Null }
-Set-ItemProperty $bgRefresh -Name "Enabled" -Value 1 -Type DWord -Force
-Set-ItemProperty $bgRefresh -Name "AlwaysRefresh" -Value 1 -Type DWord -Force
-
-# Ensure Shell CLSID Instance DontRefresh handler is 0
 @(
     "HKLM:\SOFTWARE\Classes\CLSID\{BDEADE7F-C265-11D0-BCED-00A0C90AB50F}\Instance",
-    "HKLM:\SOFTWARE\Classes\Wow6432Node\CLSID\{BDEADE7F-C265-11D0-BCED-00A0C90AB50F}\Instance"
+    "HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\{BDEADE7F-C265-11D0-BCED-00A0C90AB50F}\Instance"
 ) | ForEach-Object {
     if (-not (Test-Path $_)) { New-Item -Path $_ -Force | Out-Null }
     Set-ItemProperty -Path $_ -Name "DontRefresh" -Value 0 -Type DWord -Force
 }
 
-# 3. Purge saturated Bags & BagMRU and increase limit to 20,000
-@(
-    "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags",
-    "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU",
-    "HKCU:\Software\Microsoft\Windows\Shell\Bags",
-    "HKCU:\Software\Microsoft\Windows\Shell\BagMRU"
-) | ForEach-Object { if (Test-Path $_) { Remove-Item $_ -Recurse -Force -ErrorAction SilentlyContinue } }
-
-Set-ItemProperty "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell" -Name "BagMRU Size" -Value 20000 -Type DWord -Force
-Set-ItemProperty "HKCU:\Software\Microsoft\Windows\Shell" -Name "BagMRU Size" -Value 20000 -Type DWord -Force
-
-# 4. Purge dead network mountpoints in MountPoints2 & clear MRU
-Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2" |
+# 4. Purge stale Explorer Quick Access jump-list, dead MountPoints2, and icon/thumb caches
+Remove-Item "$env:APPDATA\Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms" -Force -ErrorAction SilentlyContinue
+Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2" -ErrorAction SilentlyContinue |
     Where-Object { $_.PSChildName -like "##*" } |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Map Network Drive MRU" -Recurse -Force -ErrorAction SilentlyContinue
-
-# 5. Clean orphaned JumpList lock files & icon caches
-Get-ChildItem "$env:APPDATA\Microsoft\Windows\Recent\CustomDestinations" -Filter "*~RF*.TMP" |
-    Remove-Item -Force -ErrorAction SilentlyContinue
-Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Explorer" -Filter "*cache*.db" |
+Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Explorer" -Filter "*cache*.db" -ErrorAction SilentlyContinue |
     Remove-Item -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\IconCache.db" -Force -ErrorAction SilentlyContinue
 
-# 6. Relaunch Explorer (sihost relaunches automatically)
-Start-Process "explorer.exe"
+# 5. Let Winlogon auto-respawn sihost.exe & explorer.exe in Session 1 (verify with Get-CimInstance Win32_Process)
+#    To verify auto-refresh live, query Desktop SysListView32 LVM_GETITEMCOUNT (0x1004) from an Interactive scheduled task.
 ```
 
 ---
 
 ## 5. WSL & SSH Key Quirks
 
-- WSL 2.7.13 (Debian) is installed on the workstation but was stopped on Sep 25. Before using Linux commands "in WSL", confirm it is running (`wsl --list --running`). When deliberately started, Windows repositories appear under `/mnt/c/...`.
+- WSL 2 (Debian) is installed on the workstation. Before using Linux commands "in WSL", confirm it is running (`wsl --list --running`). When deliberately started, Windows repositories appear under `/mnt/c/...`.
 - Do not install or run Node/npm on Windows when the task can be done in CT 103 or on PVE.
 - **`ssh pve` alias gotcha**:
   The `ssh pve` alias works from Windows pwsh ONLY (`C:\Users\MohandL3G\.ssh\config` -> `192.168.0.51`). WSL's OpenSSH does not load it.
