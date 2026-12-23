@@ -62,6 +62,7 @@ EOF
 - **`DSZ`** (`C:\Portables\DSZ\dsz.exe`): The user's chosen PlayStation 5 DualSense controller utility (configured to run minimized). Note: `DualSenseX` was abandoned/removed in favor of `DSZ`.
 - **`BCUninstaller`**: Bulk Crap Uninstaller for clean software removals.
 - **`LosslessCut-win-x64`**: Fast lossless video editor.
+- **`Flatline`** (`C:\Portables\Flatline\Flatline.exe`): Portable VRR-aware frame-pacing & FPS limiter (`v1.96.361`, `Flatline-portable.ini`); bundles `PresentMon.exe` and `FlatlinePacer.dll`/`FlatlinePacer32.dll`. Used to cap DOOM: The Dark Ages smoothly at 171 FPS within the 180 Hz G27QA VRR window.
 - **`nvidiaProfileInspector` & `nvidiaDlssGlom`**: GPU profile tuning and DLSS dll swaps.
 - **`ProcessExplorer`**: Sysinternals process manager.
 - **`SteamAchievementManager-7.0.41`**, **`TrophyVault`**, **`SteamEdit`**: Steam achievement and library tools.
