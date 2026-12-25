@@ -13,6 +13,7 @@
 #   --dry, -n          Report available updates without pulling or copying files
 #   --verbose, -v      Stream git fetch/pull commands and detailed output
 #   --force, -f        Force reinstall/resync all skills even if git is up to date
+#   --reset-diverged   Reset clean, diverged external repos to origin/<branch> (excludes homelab-scripts)
 #   --no-anchor        Skip updating Anchor persistent memory after successful sync
 #   --no-memory        Alias for --no-anchor
 #   --repos-dir=DIR    Override directory containing cloned repos (default: /root/antigravity)
@@ -25,6 +26,8 @@
 #   - Auto-discovers git repositories in /root/antigravity (e.g. artcraft-skills, rust-skills)
 #   - Detects remote updates via `git fetch origin`
 #   - Fast-forwards tracking branch (`git pull --ff-only`)
+#   - Detects diverged/ahead branches without aborting; skips diverged repos unless --reset-diverged is passed
+#   - Continues across all repos on fetch/pull errors and exits non-zero if any failed or diverged
 #   - Auto-discovers all `SKILL.md` folders and safely syncs them into Antigravity
 #   - Automatically updates Anchor persistent memory note
 #     ([Memory] Installed Agent Skills & External Repositories) with new version tags and installed skill sets
@@ -38,6 +41,7 @@ set -euo pipefail
 DRY_RUN=false
 VERBOSE=false
 FORCE=false
+RESET_DIVERGED=false
 UPDATE_ANCHOR=true
 REPOS_DIR="/root/antigravity"
 DEST_DIR="${HOME:-/root}/.gemini/config/skills"
@@ -52,6 +56,8 @@ Options:
   --dry, -n           Check and report updates only; make no changes
   --verbose, -v       Show detailed git output and sync actions
   --force, -f         Force resync skills into destination even if up to date
+  --reset-diverged    Reset clean diverged external repos to origin/<branch>
+                      (refuses dirty trees and always excludes homelab-scripts)
   --no-anchor         Skip updating Anchor memory even if skills are updated
   --no-memory         Alias for --no-anchor
   --repos-dir=PATH    Directory containing skill repos (default: /root/antigravity)
@@ -78,6 +84,10 @@ while [ $# -gt 0 ]; do
       ;;
     --force|-f)
       FORCE=true
+      shift
+      ;;
+    --reset-diverged)
+      RESET_DIVERGED=true
       shift
       ;;
     --no-anchor|--no-memory)
@@ -157,14 +167,75 @@ skill_installed_for_repo() {
   return 1
 }
 
+sync_repo_skills() {
+  local repo_name="$1"
+  local repo_path="$2"
+  local repo_real="$3"
+
+  local -a rskills=()
+  local sdir sname should_sync target_sdir wdir
+  while IFS= read -r sdir; do
+    [ -n "$sdir" ] && rskills+=("$sdir")
+  done < <(discover_skills_in_repo "$repo_path")
+
+  SYNCED_TOTAL=${#rskills[@]}
+  SYNCED_COUNT=0
+
+  for sdir in "${rskills[@]}"; do
+    sname=$(basename "$sdir")
+    should_sync=false
+
+    if [ "$repo_name" = "artcraft-skills" ] || [ "$repo_name" = "homelab-scripts" ]; then
+      should_sync=true
+    elif skill_installed_for_repo "$sname" "$repo_real"; then
+      should_sync=true
+    fi
+
+    if [ "$should_sync" = true ]; then
+      target_sdir=$(realpath "$sdir")
+
+      if [ "$repo_name" = "homelab-scripts" ]; then
+        # In-house skills: always symlink directly to canonical repo to eliminate drift
+        rm -rf "$DEST_DIR/$sname"
+        ln -sfn "$target_sdir" "$DEST_DIR/$sname"
+      elif [ -L "$DEST_DIR/$sname" ]; then
+        # Preserve symlink; refresh target link without overwriting with copied folder
+        ln -sfn "$sdir" "$DEST_DIR/$sname"
+      else
+        rm -rf "$DEST_DIR/$sname"
+        cp -R "$sdir" "$DEST_DIR/$sname"
+      fi
+      SYNCED_COUNT=$((SYNCED_COUNT + 1))
+
+      # Also sync to workspace ~/.agents/skills and /root/home/.agents/skills
+      for wdir in "/root/home/.agents/skills" "${HOME:-/root}/.agents/skills"; do
+        [ -d "$wdir" ] || continue
+        if [ "$repo_name" = "homelab-scripts" ]; then
+          # In-house skills: workspace directory points directly to git repo
+          rm -rf "$wdir/$sname"
+          ln -sfn "$target_sdir" "$wdir/$sname"
+        elif [ -L "$wdir/$sname" ]; then
+          ln -sfn "$sdir" "$wdir/$sname"
+        elif [ -d "$wdir/$sname" ]; then
+          rm -rf "$wdir/$sname"
+          cp -R "$sdir" "$wdir/$sname"
+        fi
+      done
+    fi
+  done
+}
+
 declare -a ROWS=()
 ANY_UPDATED=false
+HAS_ERRORS=false
 UPDATED_DETAILS=()
 UPDATED_REPOS=()
+NOTES=()
 
 for repo_path in "$REPOS_DIR"/*; do
   [ -d "$repo_path/.git" ] || continue
   repo_name=$(basename "$repo_path")
+  repo_real=$(realpath -m "$repo_path" 2>/dev/null || echo "$repo_path")
 
   if [ -t 1 ] && [ "$VERBOSE" = false ]; then
     printf "\r\033[KChecking %s..." "$repo_name"
@@ -174,35 +245,17 @@ for repo_path in "$REPOS_DIR"/*; do
 
   # Determine current branch
   branch=$(git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
-  
-  # Fetch upstream quietly unless verbose
-  if [ "$VERBOSE" = true ]; then
-    git -C "$repo_path" fetch origin "$branch" --tags --force
-  else
-    git -C "$repo_path" fetch origin "$branch" --tags --force --quiet 2>/dev/null || true
-  fi
 
-  upstream="origin/$branch"
-  if ! git -C "$repo_path" rev-parse --verify "$upstream" >/dev/null 2>&1; then
-    upstream=$(git -C "$repo_path" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo "origin/main")
-  fi
-
-  # Versions before update
+  # Versions before fetch (used for fallback rows on fetch failure)
   ver_before=$(git -C "$repo_path" describe --tags --abbrev=0 HEAD 2>/dev/null || git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-  ver_remote=$(git -C "$repo_path" describe --tags --abbrev=0 "$upstream" 2>/dev/null || git -C "$repo_path" rev-parse --short "$upstream" 2>/dev/null || echo "$ver_before")
 
-  behind_count=$(git -C "$repo_path" rev-list --count "HEAD..$upstream" 2>/dev/null || echo "0")
-
-  # Discover all skill folders in repo
+  # Discover skills before update for installed counts
   skill_dirs=()
   while IFS= read -r sdir; do
     [ -n "$sdir" ] && skill_dirs+=("$sdir")
   done < <(discover_skills_in_repo "$repo_path")
-
   total_repo_skills=${#skill_dirs[@]}
 
-  # Count currently installed skills
-  repo_real=$(realpath -m "$repo_path" 2>/dev/null || echo "$repo_path")
   installed_count=0
   for sdir in "${skill_dirs[@]}"; do
     sname=$(basename "$sdir")
@@ -211,96 +264,160 @@ for repo_path in "$REPOS_DIR"/*; do
     fi
   done
 
+  # Fetch upstream without aborting the entire run on failure
+  fetch_ok=true
+  fetch_err=""
+  if [ "$VERBOSE" = true ]; then
+    if ! git -C "$repo_path" fetch origin "$branch" --tags --force; then
+      fetch_ok=false
+    fi
+  else
+    if ! fetch_err=$(git -C "$repo_path" fetch origin "$branch" --tags --force --quiet 2>&1); then
+      fetch_ok=false
+    fi
+  fi
+
+  if [ "$fetch_ok" = false ]; then
+    status="fetch-failed"
+    HAS_ERRORS=true
+    fetch_err_line=$(printf '%s' "$fetch_err" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+    if [ -n "$fetch_err_line" ]; then
+      NOTES+=("$repo_name: git fetch failed ($fetch_err_line). Inspect with: git -C $repo_path remote -v")
+    else
+      NOTES+=("$repo_name: git fetch failed for origin/$branch. Inspect with: git -C $repo_path remote -v")
+    fi
+    ROWS+=("$repo_name|$ver_before|unknown|0|$installed_count/$total_repo_skills|$status")
+    continue
+  fi
+
+  upstream="origin/$branch"
+  if ! git -C "$repo_path" rev-parse --verify "$upstream" >/dev/null 2>&1; then
+    upstream=$(git -C "$repo_path" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo "origin/main")
+  fi
+
+  ver_remote=$(git -C "$repo_path" describe --tags --abbrev=0 "$upstream" 2>/dev/null || git -C "$repo_path" rev-parse --short "$upstream" 2>/dev/null || echo "$ver_before")
+
+  counts=$(git -C "$repo_path" rev-list --left-right --count "HEAD...$upstream" 2>/dev/null || echo "0 0")
+  read -r ahead_count behind_count <<< "$counts"
+  ahead_count="${ahead_count:-0}"
+  behind_count="${behind_count:-0}"
+
   skills_synced=0
   status="up-to-date"
+  ver_after="$ver_before"
+  report_skills="$installed_count/$total_repo_skills"
 
-  if [ "$behind_count" -gt 0 ] || [ "$FORCE" = true ]; then
+  if [ "$ahead_count" -gt 0 ] && [ "$behind_count" -gt 0 ]; then
+    # Diverged branch: never auto-reset or silently pull/resync
+    if [ "$RESET_DIVERGED" = true ]; then
+      if [ "$repo_name" = "homelab-scripts" ]; then
+        status="diverged-protected (+${ahead_count}/-${behind_count})"
+        HAS_ERRORS=true
+        NOTES+=("$repo_name: protected repository; refusing --reset-diverged. Resolve manually in $repo_path.")
+      elif [ -n "$(git -C "$repo_path" status --porcelain 2>/dev/null || true)" ]; then
+        status="diverged-dirty (+${ahead_count}/-${behind_count})"
+        HAS_ERRORS=true
+        NOTES+=("$repo_name: working tree has uncommitted or untracked changes; refusing --reset-diverged. Inspect with: git -C $repo_path status")
+      elif [ "$DRY_RUN" = true ]; then
+        status="would-reset (+${ahead_count}/-${behind_count})"
+        NOTES+=("$repo_name: diverged (dry run); would reset clean tree from $ver_before to $upstream ($ver_remote).")
+      else
+        old_head=$(git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+        reset_ok=true
+        reset_err=""
+        if [ "$VERBOSE" = true ]; then
+          if ! git -C "$repo_path" reset --hard "$upstream"; then
+            reset_ok=false
+          fi
+        else
+          if ! reset_err=$(git -C "$repo_path" reset --hard "$upstream" 2>&1); then
+            reset_ok=false
+          fi
+        fi
+
+        if [ "$reset_ok" = false ]; then
+          status="reset-failed (+${ahead_count}/-${behind_count})"
+          HAS_ERRORS=true
+          reset_err_line=$(printf '%s' "$reset_err" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+          if [ -n "$reset_err_line" ]; then
+            NOTES+=("$repo_name: git reset --hard $upstream failed ($reset_err_line).")
+          else
+            NOTES+=("$repo_name: git reset --hard $upstream failed in $repo_path.")
+          fi
+        else
+          ver_after=$(git -C "$repo_path" describe --tags --abbrev=0 HEAD 2>/dev/null || git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+          sync_repo_skills "$repo_name" "$repo_path" "$repo_real"
+          skills_synced=$SYNCED_COUNT
+          total_repo_skills=$SYNCED_TOTAL
+
+          status="reset-updated"
+          ANY_UPDATED=true
+          report_skills="$skills_synced/$total_repo_skills"
+          UPDATED_DETAILS+=("$repo_name ($ver_after, $skills_synced skills, reset from $old_head)")
+          UPDATED_REPOS+=("$repo_name|$repo_path|$ver_after")
+          NOTES+=("$repo_name: reset from previous HEAD $old_head to $upstream ($ver_after). Recover old commits via: git -C $repo_path reflog")
+        fi
+      fi
+    else
+      status="diverged (+${ahead_count}/-${behind_count})"
+      HAS_ERRORS=true
+      if [ "$repo_name" = "homelab-scripts" ]; then
+        NOTES+=("$repo_name: diverged (+${ahead_count}/-${behind_count}); protected repository — resolve manually in $repo_path.")
+      else
+        NOTES+=("$repo_name: diverged (+${ahead_count}/-${behind_count}); skipped. Inspect with: git -C $repo_path log --oneline --left-right HEAD...$upstream | To align: re-run with --reset-diverged or run: git -C $repo_path reset --hard $upstream")
+      fi
+    fi
+  elif [ "$behind_count" -gt 0 ] || [ "$FORCE" = true ]; then
     if [ "$DRY_RUN" = true ]; then
       status="needs-update"
       if [ "$FORCE" = true ] && [ "$behind_count" -eq 0 ]; then
         status="forced-dry"
       fi
-      report_skills="$installed_count/$total_repo_skills"
     else
-      # Perform git pull
+      pull_ok=true
+      pull_err=""
       if [ "$behind_count" -gt 0 ]; then
         if [ "$VERBOSE" = true ]; then
-          git -C "$repo_path" pull --ff-only origin "$branch" --tags --force
-        else
-          git -C "$repo_path" pull --ff-only origin "$branch" --tags --force --quiet
-        fi
-      fi
-
-      ver_after=$(git -C "$repo_path" describe --tags --abbrev=0 HEAD 2>/dev/null || git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-
-      # Re-discover in case new skills were added in this release
-      skill_dirs=()
-      while IFS= read -r sdir; do
-        [ -n "$sdir" ] && skill_dirs+=("$sdir")
-      done < <(discover_skills_in_repo "$repo_path")
-      total_repo_skills=${#skill_dirs[@]}
-
-      # Sync skills
-      for sdir in "${skill_dirs[@]}"; do
-        sname=$(basename "$sdir")
-        should_sync=false
-
-        if [ "$repo_name" = "artcraft-skills" ] || [ "$repo_name" = "homelab-scripts" ]; then
-          should_sync=true
-        elif skill_installed_for_repo "$sname" "$repo_real"; then
-          should_sync=true
-        fi
-
-        if [ "$should_sync" = true ]; then
-          target_sdir=$(realpath "$sdir")
-
-          if [ "$repo_name" = "homelab-scripts" ]; then
-            # In-house skills: always symlink directly to canonical repo to eliminate drift
-            rm -rf "$DEST_DIR/$sname"
-            ln -sfn "$target_sdir" "$DEST_DIR/$sname"
-          elif [ -L "$DEST_DIR/$sname" ]; then
-            # Preserve symlink; refresh target link without overwriting with copied folder
-            ln -sfn "$sdir" "$DEST_DIR/$sname"
-          else
-            rm -rf "$DEST_DIR/$sname"
-            cp -R "$sdir" "$DEST_DIR/$sname"
+          if ! git -C "$repo_path" pull --ff-only origin "$branch" --tags --force; then
+            pull_ok=false
           fi
-          skills_synced=$((skills_synced + 1))
-          
-          # Also sync to workspace ~/.agents/skills and /root/home/.agents/skills
-          for wdir in "/root/home/.agents/skills" "${HOME:-/root}/.agents/skills"; do
-            [ -d "$wdir" ] || continue
-            if [ "$repo_name" = "homelab-scripts" ]; then
-              # In-house skills: workspace directory points directly to git repo
-              rm -rf "$wdir/$sname"
-              ln -sfn "$target_sdir" "$wdir/$sname"
-            elif [ -L "$wdir/$sname" ]; then
-              ln -sfn "$sdir" "$wdir/$sname"
-            elif [ -d "$wdir/$sname" ]; then
-              rm -rf "$wdir/$sname"
-              cp -R "$sdir" "$wdir/$sname"
-            fi
-          done
+        else
+          if ! pull_err=$(git -C "$repo_path" pull --ff-only origin "$branch" --tags --force --quiet 2>&1); then
+            pull_ok=false
+          fi
         fi
-      done
-
-      status="updated"
-      if [ "$FORCE" = true ] && [ "$behind_count" -eq 0 ]; then
-        status="reinstalled"
       fi
 
-      ANY_UPDATED=true
-      report_skills="$skills_synced/$total_repo_skills"
-      UPDATED_DETAILS+=("$repo_name ($ver_after, $skills_synced skills)")
-      UPDATED_REPOS+=("$repo_name|$repo_path|$ver_after")
+      if [ "$pull_ok" = false ]; then
+        status="pull-failed"
+        HAS_ERRORS=true
+        pull_err_line=$(printf '%s' "$pull_err" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        if [ -n "$pull_err_line" ]; then
+          NOTES+=("$repo_name: git pull --ff-only failed ($pull_err_line). Inspect with: git -C $repo_path status")
+        else
+          NOTES+=("$repo_name: git pull --ff-only origin $branch failed in $repo_path. Inspect with: git -C $repo_path status")
+        fi
+      else
+        ver_after=$(git -C "$repo_path" describe --tags --abbrev=0 HEAD 2>/dev/null || git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+        sync_repo_skills "$repo_name" "$repo_path" "$repo_real"
+        skills_synced=$SYNCED_COUNT
+        total_repo_skills=$SYNCED_TOTAL
+
+        status="updated"
+        if [ "$FORCE" = true ] && [ "$behind_count" -eq 0 ]; then
+          status="reinstalled"
+        fi
+
+        ANY_UPDATED=true
+        report_skills="$skills_synced/$total_repo_skills"
+        UPDATED_DETAILS+=("$repo_name ($ver_after, $skills_synced skills)")
+        UPDATED_REPOS+=("$repo_name|$repo_path|$ver_after")
+      fi
     fi
-  else
-    # Up to date
-    ver_after="$ver_before"
-    report_skills="$installed_count/$total_repo_skills"
+  elif [ "$ahead_count" -gt 0 ]; then
+    status="ahead (+${ahead_count})"
   fi
 
-  ver_after="${ver_after:-$ver_before}"
   ROWS+=("$repo_name|$ver_before|$ver_remote|$behind_count|$report_skills|$status")
 done
 
@@ -417,11 +534,24 @@ END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
 
 echo ""
+if [ "${#NOTES[@]}" -gt 0 ]; then
+  echo "Notes:"
+  for note in "${NOTES[@]}"; do
+    echo "  - $note"
+  done
+  echo ""
+fi
+
 if [ "$ANY_UPDATED" = true ]; then
   echo "Result: Skills successfully updated: $(IFS='; '; echo "${UPDATED_DETAILS[*]}")"
+  if [ "$HAS_ERRORS" = true ]; then
+    echo "Warnings: One or more repositories failed or were skipped due to divergence."
+  fi
   if [ "$UPDATE_ANCHOR" = true ]; then
     echo "Anchor: $anchor_status (Note: $ANCHOR_NOTE)"
   fi
+elif [ "$HAS_ERRORS" = true ]; then
+  echo "Result: Completed with errors or diverged repositories. See Notes above."
 else
   if [ "$DRY_RUN" = true ]; then
     echo "Result: Dry run complete. No modifications made."
@@ -430,3 +560,7 @@ else
   fi
 fi
 echo "Elapsed: ${ELAPSED}s"
+
+if [ "$HAS_ERRORS" = true ]; then
+  exit 1
+fi
