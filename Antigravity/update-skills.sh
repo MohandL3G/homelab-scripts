@@ -13,6 +13,9 @@
 #   --dry, -n          Report available updates without pulling or copying files
 #   --verbose, -v      Stream git fetch/pull commands and detailed output
 #   --force, -f        Force reinstall/resync all skills even if git is up to date
+#   --prune            Remove non-allowlisted skills from destination (never deletes repos)
+#   --policy=FILE      Override skills allowlist file (default: skills-policy.conf next to script)
+#   --ignore-policy    Ignore skills-policy.conf and allow all discovered skills
 #   --reset-diverged   Reset clean, diverged external repos to origin/<branch> (excludes homelab-scripts)
 #   --no-anchor        Skip updating Anchor persistent memory after successful sync
 #   --no-memory        Alias for --no-anchor
@@ -41,8 +44,12 @@ set -euo pipefail
 DRY_RUN=false
 VERBOSE=false
 FORCE=false
+PRUNE=false
+IGNORE_POLICY=false
 RESET_DIVERGED=false
 UPDATE_ANCHOR=true
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+POLICY_FILE="$SCRIPT_DIR/skills-policy.conf"
 REPOS_DIR="/root/antigravity"
 DEST_DIR="${HOME:-/root}/.gemini/config/skills"
 ANCHOR_PY="/root/home/.agents/skills/anchor/scripts/anchor.py"
@@ -56,6 +63,9 @@ Options:
   --dry, -n           Check and report updates only; make no changes
   --verbose, -v       Show detailed git output and sync actions
   --force, -f         Force resync skills into destination even if up to date
+  --prune             Remove non-allowlisted skills from destination (keeps git repos intact)
+  --policy=FILE       Path to skills allowlist file (default: skills-policy.conf next to script)
+  --ignore-policy     Bypass skills allowlist and sync all discovered skills
   --reset-diverged    Reset clean diverged external repos to origin/<branch>
                       (refuses dirty trees and always excludes homelab-scripts)
   --no-anchor         Skip updating Anchor memory even if skills are updated
@@ -84,6 +94,18 @@ while [ $# -gt 0 ]; do
       ;;
     --force|-f)
       FORCE=true
+      shift
+      ;;
+    --prune)
+      PRUNE=true
+      shift
+      ;;
+    --policy=*)
+      POLICY_FILE="${1#*=}"
+      shift
+      ;;
+    --ignore-policy)
+      IGNORE_POLICY=true
       shift
       ;;
     --reset-diverged)
@@ -130,6 +152,34 @@ fi
 echo ""
 
 # -----------------------------------------------------------------------------
+# Skill Allowlist Policy (optional; keeps repos intact for on-demand reads)
+# -----------------------------------------------------------------------------
+POLICY_ACTIVE=false
+declare -A ALLOWED_SKILLS=()
+POLICY_COUNT=0
+
+if [ "$IGNORE_POLICY" = false ] && [ -f "$POLICY_FILE" ]; then
+  POLICY_ACTIVE=true
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line="${raw_line%%#*}"
+    line="$(printf '%s' "$line" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    [ -z "$line" ] && continue
+    if [ -z "${ALLOWED_SKILLS[$line]+x}" ]; then
+      ALLOWED_SKILLS["$line"]=1
+      POLICY_COUNT=$((POLICY_COUNT + 1))
+    fi
+  done < "$POLICY_FILE"
+fi
+
+skill_allowed() {
+  local sname="$1"
+  if [ "$POLICY_ACTIVE" = false ]; then
+    return 0
+  fi
+  [ -n "${ALLOWED_SKILLS[$sname]+x}" ]
+}
+
+# -----------------------------------------------------------------------------
 # Repository Processing
 # -----------------------------------------------------------------------------
 if [ ! -d "$REPOS_DIR" ]; then
@@ -138,6 +188,11 @@ if [ ! -d "$REPOS_DIR" ]; then
 fi
 
 mkdir -p "$DEST_DIR"
+
+if [ "$POLICY_ACTIVE" = true ]; then
+  echo "Policy: $POLICY_FILE ($POLICY_COUNT allowlisted skills)"
+  echo ""
+fi
 
 discover_skills_in_repo() {
   local rpath="$1"
@@ -185,9 +240,14 @@ sync_repo_skills() {
     sname=$(basename "$sdir")
     should_sync=false
 
-    if [ "$repo_name" = "artcraft-skills" ] || [ "$repo_name" = "homelab-scripts" ]; then
+    if ! skill_allowed "$sname"; then
+      should_sync=false
+    elif [ "$repo_name" = "artcraft-skills" ] || [ "$repo_name" = "homelab-scripts" ]; then
       should_sync=true
     elif skill_installed_for_repo "$sname" "$repo_real"; then
+      should_sync=true
+    elif [ "$POLICY_ACTIVE" = true ]; then
+      # Explicitly allowlisted skill from an external repo: ensure it is installed
       should_sync=true
     fi
 
@@ -423,6 +483,39 @@ done
 
 if [ -t 1 ] && [ "$VERBOSE" = false ]; then
   printf "\r\033[K"
+fi
+
+# -----------------------------------------------------------------------------
+# Prune Non-Allowlisted Skills (only with --prune when policy is active)
+# -----------------------------------------------------------------------------
+PRUNED_COUNT=0
+PRUNED_LIST=()
+if [ "$PRUNE" = true ]; then
+  if [ "$POLICY_ACTIVE" = false ]; then
+    NOTES+=("--prune requested but no active policy file found ($POLICY_FILE); skipping prune.")
+  else
+    for entry in "$DEST_DIR"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      ename=$(basename "$entry")
+      if ! skill_allowed "$ename"; then
+        if [ "$DRY_RUN" = true ]; then
+          PRUNED_LIST+=("$ename")
+          PRUNED_COUNT=$((PRUNED_COUNT + 1))
+        else
+          rm -rf "$entry"
+          PRUNED_LIST+=("$ename")
+          PRUNED_COUNT=$((PRUNED_COUNT + 1))
+        fi
+      fi
+    done
+    if [ "$PRUNED_COUNT" -gt 0 ]; then
+      if [ "$DRY_RUN" = true ]; then
+        NOTES+=("Policy dry run: would prune $PRUNED_COUNT non-allowlisted skills from $DEST_DIR (repos in $REPOS_DIR untouched).")
+      else
+        NOTES+=("Policy pruned $PRUNED_COUNT non-allowlisted skills from $DEST_DIR (repos in $REPOS_DIR untouched).")
+      fi
+    fi
+  fi
 fi
 
 # -----------------------------------------------------------------------------

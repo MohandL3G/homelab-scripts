@@ -57,9 +57,9 @@ def gmail_list_folders() -> str:
     try:
         client = get_client()
         folders = client.list_folders()
-        return json.dumps(folders, indent=2, ensure_ascii=False)
+        return json.dumps(folders, separators=(",", ":"), ensure_ascii=False)
     except Exception as e:
-        return json.dumps({"error": str(e)}, indent=2)
+        return json.dumps({"error": str(e)}, separators=(",", ":"), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -83,9 +83,9 @@ def gmail_search(
     try:
         client = get_client()
         results = client.search(query=query, folder=folder, limit=limit)
-        return json.dumps(results, indent=2, ensure_ascii=False)
+        return json.dumps(results, separators=(",", ":"), ensure_ascii=False)
     except Exception as e:
-        return json.dumps({"error": str(e)}, indent=2)
+        return json.dumps({"error": str(e)}, separators=(",", ":"), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -106,9 +106,9 @@ def gmail_read(
     try:
         client = get_client()
         message = client.get_message(uid=uid, folder=folder)
-        return json.dumps(message, indent=2, ensure_ascii=False)
+        return json.dumps(message, separators=(",", ":"), ensure_ascii=False)
     except Exception as e:
-        return json.dumps({"error": str(e)}, indent=2)
+        return json.dumps({"error": str(e)}, separators=(",", ":"), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -133,9 +133,9 @@ def gmail_create_draft(
     try:
         client = get_client()
         res = client.create_draft(to=to, subject=subject, body=body, cc=cc)
-        return json.dumps(res, indent=2, ensure_ascii=False)
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False)
     except Exception as e:
-        return json.dumps({"error": str(e)}, indent=2)
+        return json.dumps({"error": str(e)}, separators=(",", ":"), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -166,9 +166,9 @@ def gmail_send(
     try:
         client = get_client()
         res = client.send_message(to=to, subject=subject, body=body, cc=cc, confirmed=confirmed)
-        return json.dumps(res, indent=2, ensure_ascii=False)
+        return json.dumps(res, separators=(",", ":"), ensure_ascii=False)
     except Exception as e:
-        return json.dumps({"error": str(e)}, indent=2)
+        return json.dumps({"error": str(e)}, separators=(",", ":"), ensure_ascii=False)
 
 
 if __name__ == "__main__":

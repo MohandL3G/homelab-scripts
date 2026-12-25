@@ -316,7 +316,11 @@ class GmailClient:
                 body = "\n\n".join(plain_texts).strip()
             elif html_texts:
                 soup = BeautifulSoup("\n".join(html_texts), "html.parser")
-                body = soup.get_text(separator="\n").strip()
+                for tag in soup(["script", "style", "head", "noscript", "svg"]):
+                    tag.decompose()
+                raw_text = soup.get_text(separator="\n")
+                cleaned_lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+                body = "\n".join(cleaned_lines) if cleaned_lines else "(No readable text content)"
             else:
                 body = "(No readable text content)"
 
