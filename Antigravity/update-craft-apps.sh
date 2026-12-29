@@ -44,6 +44,63 @@ TEMP_DIR="/tmp/craft-update"
 ANCHOR_PY="/root/home/.agents/skills/anchor/scripts/anchor.py"
 ANCHOR_NOTE="[Changelog] Homelab Events Archive"
 ANCHOR_NOTE_ID="fba357f4-b48f-43a9-87ac-300228e7bcba"
+ANCHOR_LAST_ERROR=""
+
+anchor_append_with_retry() {
+  local note_id="$1"
+  local note_title="$2"
+  local content="$3"
+  local max_attempts=3
+  local backoff=(2 5)
+  local attempt=1
+  local target=""
+  local out=""
+  local rc=0
+
+  ANCHOR_LAST_ERROR=""
+
+  while [ "$attempt" -le "$max_attempts" ]; do
+    if [ -n "$note_id" ] && [ "$attempt" -lt "$max_attempts" ]; then
+      target="$note_id"
+    else
+      target="$note_title"
+    fi
+
+    if out=$(python3 "$ANCHOR_PY" memory append "$target" --content "$content" 2>&1); then
+      return 0
+    else
+      rc=$?
+    fi
+
+    if [ -n "$note_id" ] && [ "$target" = "$note_id" ] && [ -n "$note_title" ] && \
+       printf '%s' "$out" | grep -qiE '404|not found'; then
+      if [ "$VERBOSE" = true ]; then
+        echo "Anchor ID lookup failed; falling back to title '$note_title'..." >&2
+      fi
+      if out=$(python3 "$ANCHOR_PY" memory append "$note_title" --content "$content" 2>&1); then
+        return 0
+      else
+        rc=$?
+      fi
+    fi
+
+    ANCHOR_LAST_ERROR=$(printf '%s' "$out" | tr '\r\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-300)
+    if [ -z "$ANCHOR_LAST_ERROR" ]; then
+      ANCHOR_LAST_ERROR="exit code $rc"
+    fi
+
+    if [ "$attempt" -lt "$max_attempts" ]; then
+      local delay="${backoff[$((attempt - 1))]:-5}"
+      if [ "$VERBOSE" = true ]; then
+        echo "Anchor append attempt $attempt/$max_attempts failed ($ANCHOR_LAST_ERROR); retrying in ${delay}s..." >&2
+      fi
+      sleep "$delay"
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  return 1
+}
 
 usage() {
   cat <<'EOF'
@@ -364,7 +421,7 @@ fi
 # -----------------------------------------------------------------------------
 anchor_status="skipped"
 if [ "$ANY_UPDATED" = true ] && [ "$UPDATE_ANCHOR" = true ] && [ "$DRY_RUN" = false ]; then
-  if [ -f "$ANCHOR_PY" ]; then
+  if [ -f "$ANCHOR_PY" ] && command -v python3 >/dev/null 2>&1; then
     if [ "$VERBOSE" = true ]; then
       echo "Updating Anchor memory note: $ANCHOR_NOTE..."
     fi
@@ -378,9 +435,7 @@ if [ "$ANY_UPDATED" = true ] && [ "$UPDATE_ANCHOR" = true ] && [ "$DRY_RUN" = fa
   * $item"
     done
 
-    if python3 "$ANCHOR_PY" memory append "$ANCHOR_NOTE_ID" --content "$changelog_content" >/dev/null 2>&1; then
-      anchor_status="updated"
-    elif python3 "$ANCHOR_PY" memory append "$ANCHOR_NOTE" --content "$changelog_content" >/dev/null 2>&1; then
+    if anchor_append_with_retry "$ANCHOR_NOTE_ID" "$ANCHOR_NOTE" "$changelog_content"; then
       anchor_status="updated"
     else
       anchor_status="append-failed"
@@ -452,6 +507,9 @@ if [ "$ANY_UPDATED" = true ]; then
   echo "Result: Craft applications successfully updated: $(IFS='; '; echo "${UPDATED_DETAILS[*]}")"
   if [ "$UPDATE_ANCHOR" = true ]; then
     echo "Anchor: $anchor_status (Note: $ANCHOR_NOTE)"
+    if [ "$anchor_status" = "append-failed" ] && [ -n "$ANCHOR_LAST_ERROR" ]; then
+      echo "Anchor error: $ANCHOR_LAST_ERROR"
+    fi
   fi
 elif [ "$ANY_ERRORS" = true ]; then
   echo "Result: Update completed with errors: $(IFS='; '; echo "${ERROR_DETAILS[*]}")"

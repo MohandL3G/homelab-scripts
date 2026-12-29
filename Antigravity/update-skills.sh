@@ -54,6 +54,64 @@ REPOS_DIR="/root/antigravity"
 DEST_DIR="${HOME:-/root}/.gemini/config/skills"
 ANCHOR_PY="/root/home/.agents/skills/anchor/scripts/anchor.py"
 ANCHOR_NOTE="[Memory] Installed Agent Skills & External Repositories"
+ANCHOR_NOTE_ID="d282de31-1ce2-460a-9cf7-14aaf9d84b7b"
+ANCHOR_LAST_ERROR=""
+
+anchor_append_with_retry() {
+  local note_id="$1"
+  local note_title="$2"
+  local content="$3"
+  local max_attempts=3
+  local backoff=(2 5)
+  local attempt=1
+  local target=""
+  local out=""
+  local rc=0
+
+  ANCHOR_LAST_ERROR=""
+
+  while [ "$attempt" -le "$max_attempts" ]; do
+    if [ -n "$note_id" ] && [ "$attempt" -lt "$max_attempts" ]; then
+      target="$note_id"
+    else
+      target="$note_title"
+    fi
+
+    if out=$(python3 "$ANCHOR_PY" memory append "$target" --content "$content" 2>&1); then
+      return 0
+    else
+      rc=$?
+    fi
+
+    if [ -n "$note_id" ] && [ "$target" = "$note_id" ] && [ -n "$note_title" ] && \
+       printf '%s' "$out" | grep -qiE '404|not found'; then
+      if [ "$VERBOSE" = true ]; then
+        echo "Anchor ID lookup failed; falling back to title '$note_title'..." >&2
+      fi
+      if out=$(python3 "$ANCHOR_PY" memory append "$note_title" --content "$content" 2>&1); then
+        return 0
+      else
+        rc=$?
+      fi
+    fi
+
+    ANCHOR_LAST_ERROR=$(printf '%s' "$out" | tr '\r\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-300)
+    if [ -z "$ANCHOR_LAST_ERROR" ]; then
+      ANCHOR_LAST_ERROR="exit code $rc"
+    fi
+
+    if [ "$attempt" -lt "$max_attempts" ]; then
+      local delay="${backoff[$((attempt - 1))]:-5}"
+      if [ "$VERBOSE" = true ]; then
+        echo "Anchor append attempt $attempt/$max_attempts failed ($ANCHOR_LAST_ERROR); retrying in ${delay}s..." >&2
+      fi
+      sleep "$delay"
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  return 1
+}
 
 usage() {
   cat <<'EOF'
@@ -523,12 +581,13 @@ fi
 # -----------------------------------------------------------------------------
 anchor_status="skipped"
 if [ "$ANY_UPDATED" = true ] && [ "$UPDATE_ANCHOR" = true ] && [ "$DRY_RUN" = false ]; then
-  if [ -f "$ANCHOR_PY" ]; then
+  if [ -f "$ANCHOR_PY" ] && command -v python3 >/dev/null 2>&1; then
     if [ "$VERBOSE" = true ]; then
       echo "Updating Anchor memory note: $ANCHOR_NOTE..."
     fi
 
     timestamp=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+    mem_batch=""
     for repo_entry in "${UPDATED_REPOS[@]}"; do
       IFS='|' read -r rname rpath rver <<< "$repo_entry"
 
@@ -545,11 +604,21 @@ if [ "$ANY_UPDATED" = true ] && [ "$UPDATE_ANCHOR" = true ] && [ "$DRY_RUN" = fa
       active_count=${#repo_active[@]}
       active_list=$(IFS=', '; echo "${repo_active[*]}")
 
-      mem_entry="[$timestamp] Skills from $rname ($rver) updated in $rpath. Active in $DEST_DIR ($active_count skills): $active_list."
-      python3 "$ANCHOR_PY" memory append "$ANCHOR_NOTE" --content "- $mem_entry" >/dev/null 2>&1 || true
+      mem_entry="- [$timestamp] Skills from $rname ($rver) updated in $rpath. Active in $DEST_DIR ($active_count skills): $active_list."
+      if [ -n "$mem_batch" ]; then
+        mem_batch="${mem_batch}"$'\n'"${mem_entry}"
+      else
+        mem_batch="$mem_entry"
+      fi
     done
 
-    anchor_status="updated"
+    if [ -n "$mem_batch" ]; then
+      if anchor_append_with_retry "$ANCHOR_NOTE_ID" "$ANCHOR_NOTE" "$mem_batch"; then
+        anchor_status="updated"
+      else
+        anchor_status="append-failed"
+      fi
+    fi
   else
     anchor_status="anchor-cli-not-found"
   fi
@@ -642,6 +711,9 @@ if [ "$ANY_UPDATED" = true ]; then
   fi
   if [ "$UPDATE_ANCHOR" = true ]; then
     echo "Anchor: $anchor_status (Note: $ANCHOR_NOTE)"
+    if [ "$anchor_status" = "append-failed" ] && [ -n "$ANCHOR_LAST_ERROR" ]; then
+      echo "Anchor error: $ANCHOR_LAST_ERROR"
+    fi
   fi
 elif [ "$HAS_ERRORS" = true ]; then
   echo "Result: Completed with errors or diverged repositories. See Notes above."

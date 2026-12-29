@@ -74,6 +74,63 @@ REMOTE_ABDM="C:\\Users\\MohandL3G\\Downloads\\ABDM\\Compressed"
 ANCHOR_PY="/root/home/.agents/skills/anchor/scripts/anchor.py"
 ANCHOR_NOTE="[Changelog] Homelab Events Archive"
 ANCHOR_NOTE_ID="fba357f4-b48f-43a9-87ac-300228e7bcba"
+ANCHOR_LAST_ERROR=""
+
+anchor_append_with_retry() {
+  local note_id="$1"
+  local note_title="$2"
+  local content="$3"
+  local max_attempts=3
+  local backoff=(2 5)
+  local attempt=1
+  local target=""
+  local out=""
+  local rc=0
+
+  ANCHOR_LAST_ERROR=""
+
+  while [ "$attempt" -le "$max_attempts" ]; do
+    if [ -n "$note_id" ] && [ "$attempt" -lt "$max_attempts" ]; then
+      target="$note_id"
+    else
+      target="$note_title"
+    fi
+
+    if out=$(python3 "$ANCHOR_PY" memory append "$target" --content "$content" 2>&1); then
+      return 0
+    else
+      rc=$?
+    fi
+
+    if [ -n "$note_id" ] && [ "$target" = "$note_id" ] && [ -n "$note_title" ] && \
+       printf '%s' "$out" | grep -qiE '404|not found'; then
+      if [ "$VERBOSE" = true ]; then
+        echo "Anchor ID lookup failed; falling back to title '$note_title'..." >&2
+      fi
+      if out=$(python3 "$ANCHOR_PY" memory append "$note_title" --content "$content" 2>&1); then
+        return 0
+      else
+        rc=$?
+      fi
+    fi
+
+    ANCHOR_LAST_ERROR=$(printf '%s' "$out" | tr '\r\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-300)
+    if [ -z "$ANCHOR_LAST_ERROR" ]; then
+      ANCHOR_LAST_ERROR="exit code $rc"
+    fi
+
+    if [ "$attempt" -lt "$max_attempts" ]; then
+      local delay="${backoff[$((attempt - 1))]:-5}"
+      if [ "$VERBOSE" = true ]; then
+        echo "Anchor append attempt $attempt/$max_attempts failed ($ANCHOR_LAST_ERROR); retrying in ${delay}s..." >&2
+      fi
+      sleep "$delay"
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  return 1
+}
 
 usage() {
   local exit_code="${1:-0}"
@@ -620,7 +677,7 @@ fi
 # -----------------------------------------------------------------------------
 anchor_status="skipped"
 if [ "$UPDATE_ANCHOR" = true ]; then
-  if [ -x "$ANCHOR_PY" ] || command -v python3 >/dev/null 2>&1; then
+  if [ -f "$ANCHOR_PY" ] && command -v python3 >/dev/null 2>&1; then
     anchor_entry=$(cat <<EOF
 
 ### [$(date -u '+%Y-%m-%d %H:%M:%S UTC')]
@@ -634,7 +691,7 @@ if [ "$UPDATE_ANCHOR" = true ]; then
 EOF
 )
 
-    if python3 "$ANCHOR_PY" memory append "$ANCHOR_NOTE_ID" --content "$anchor_entry" >/dev/null 2>&1; then
+    if anchor_append_with_retry "$ANCHOR_NOTE_ID" "$ANCHOR_NOTE" "$anchor_entry"; then
       anchor_status="updated"
     else
       anchor_status="append-failed"
@@ -703,6 +760,9 @@ echo "Result: Antigravity CLI successfully updated to $FINAL_VER."
 echo "Daemon: $daemon_status"
 if [ "$UPDATE_ANCHOR" = true ]; then
   echo "Anchor: $anchor_status (Note: $ANCHOR_NOTE)"
+  if [ "$anchor_status" = "append-failed" ] && [ -n "$ANCHOR_LAST_ERROR" ]; then
+    echo "Anchor error: $ANCHOR_LAST_ERROR"
+  fi
 fi
 case "$daemon_status" in
   deferred*|skipped*|restart-failed*)
