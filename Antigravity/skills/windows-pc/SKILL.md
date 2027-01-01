@@ -65,6 +65,7 @@ EOF
 - **`Flatline`** (`C:\Portables\Flatline\Flatline.exe`): Portable VRR-aware frame-pacing & FPS limiter (`v1.96.361`, `Flatline-portable.ini`); bundles `PresentMon.exe` and `FlatlinePacer.dll`/`FlatlinePacer32.dll`. Used to cap DOOM: The Dark Ages smoothly at 171 FPS within the 180 Hz G27QA VRR window.
 - **`nvidiaProfileInspector` & `nvidiaDlssGlom`**: GPU profile tuning and DLSS dll swaps.
 - **`ProcessExplorer`**: Sysinternals process manager.
+- **`platform-tools`** (`C:\Portables\platform-tools\adb.exe`): Google standalone Android Platform-Tools (`adb 1.0.41` / `37.0.3-16887417`, added to User `PATH`; no Android Studio or full SDK).
 - **`SteamAchievementManager-7.0.41`**, **`TrophyVault`**, **`SteamEdit`**: Steam achievement and library tools.
 - **Modding / Tools**: `CheatEvolution`, `SmokeAPI`, `mouse2joystick_custom_CEMU`, `SysDVR`, `WandEnhancer`.
 
